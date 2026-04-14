@@ -1,0 +1,577 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>TRON</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: #000;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    height: 100vh;
+    font-family: 'Courier New', monospace;
+    overflow: hidden;
+    user-select: none;
+  }
+  #hud {
+    display: flex;
+    gap: 60px;
+    margin-bottom: 12px;
+    align-items: center;
+  }
+  .score {
+    font-size: 28px;
+    font-weight: bold;
+    letter-spacing: 4px;
+    text-shadow: 0 0 10px currentColor, 0 0 20px currentColor;
+    min-width: 100px;
+  }
+  #p1score { color: #00d4ff; text-align: left; }
+  #p2score { color: #ff6600; text-align: right; }
+  #title { color: #fff; font-size: 13px; letter-spacing: 8px; text-shadow: 0 0 8px #fff; }
+  #game-wrap { position: relative; }
+  canvas { display: block; border: 1px solid #1a1a2e; box-shadow: 0 0 30px #00d4ff33, 0 0 60px #00d4ff11; }
+  #overlay {
+    position: absolute; top: 0; left: 0; right: 0; bottom: 0;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 16px; color: #fff;
+  }
+  #overlay h1 {
+    font-size: 64px; letter-spacing: 16px; color: #00d4ff;
+    text-shadow: 0 0 20px #00d4ff, 0 0 40px #00d4ff;
+    animation: pulse 2s ease-in-out infinite;
+  }
+  .msg { font-size: 14px; letter-spacing: 4px; color: #aaa; }
+  .sub-msg { font-size: 11px; letter-spacing: 3px; color: #555; }
+  .mode-select { display: flex; gap: 40px; margin: 8px 0; }
+  .mode-btn {
+    display: flex; flex-direction: column; align-items: center; gap: 10px;
+    padding: 22px 36px; border: 1px solid #333; cursor: pointer;
+    transition: all 0.15s; pointer-events: all;
+  }
+  .mode-btn:hover { border-color: #00d4ff; box-shadow: 0 0 20px #00d4ff44; }
+  .mode-btn:hover .mode-name { color: #fff; }
+  .mode-key { font-size: 30px; color: #00d4ff; text-shadow: 0 0 10px #00d4ff; }
+  .mode-name { font-size: 15px; letter-spacing: 5px; color: #aaa; }
+  .winner { font-size: 28px; letter-spacing: 8px; text-shadow: 0 0 15px currentColor, 0 0 30px currentColor; }
+  #controls {
+    margin-top: 10px; display: flex; gap: 60px;
+    font-size: 11px; letter-spacing: 2px;
+  }
+  .ctrl { text-align: center; line-height: 2; }
+  .ctrl span { display: block; }
+  .p1c { color: #00d4ff88; }
+  .p2c { color: #ff660088; }
+  @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.6} }
+</style>
+</head>
+<body>
+
+<div id="hud">
+  <div class="score" id="p1score">P1: 0</div>
+  <div id="title">T R O N</div>
+  <div class="score" id="p2score">P2: 0</div>
+</div>
+<div id="game-wrap">
+  <canvas id="canvas"></canvas>
+  <div id="overlay"></div>
+</div>
+<div id="controls">
+  <div class="ctrl p1c" id="ctrl1"><span>PLAYER 1</span><span>W A S D</span></div>
+  <div class="ctrl p2c" id="ctrl2"><span>PLAYER 2</span><span>↑ ← ↓ →</span></div>
+</div>
+
+<script>
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+const overlay = document.getElementById('overlay');
+
+const CELL = 8, COLS = 100, ROWS = 75;
+const W = COLS * CELL, H = ROWS * CELL;
+canvas.width = W; canvas.height = H;
+
+const C = { p1:'#00d4ff', p2:'#ff6600', p1d:'#003344', p2d:'#331400', bg:'#050510', grid:'#0a0a1a' };
+
+let state = 'menu'; // menu | playing | dead
+let mode = null;    // cycles | disc
+let scores = { p1:0, p2:0 };
+let lastTick = 0;
+
+// ── INPUT ─────────────────────────────────────────────────────────────────────
+const keysHeld = new Set();
+document.addEventListener('keydown', e => {
+  keysHeld.add(e.code);
+  onKey(e);
+  if (['Space','ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Enter','Slash','Period'].includes(e.code)) e.preventDefault();
+});
+document.addEventListener('keyup', e => keysHeld.delete(e.code));
+
+function onKey(e) {
+  if (state === 'menu') {
+    if (e.code === 'Digit1') startGame('cycles');
+    if (e.code === 'Digit2') startGame('disc');
+    return;
+  }
+  if (state === 'dead') {
+    if (e.code === 'Space') startGame(mode);
+    if (e.code === 'KeyM') showMenu();
+    return;
+  }
+  if (state === 'playing' && mode === 'cycles') {
+    const [p1,p2] = cycPlayers;
+    if (e.code==='KeyW' && p1.dy!==1)  { p1.ndx=0;  p1.ndy=-1; }
+    if (e.code==='KeyS' && p1.dy!==-1) { p1.ndx=0;  p1.ndy=1;  }
+    if (e.code==='KeyA' && p1.dx!==1)  { p1.ndx=-1; p1.ndy=0;  }
+    if (e.code==='KeyD' && p1.dx!==-1) { p1.ndx=1;  p1.ndy=0;  }
+    if (e.code==='ArrowUp'    && p2.dy!==1)  { p2.ndx=0;  p2.ndy=-1; }
+    if (e.code==='ArrowDown'  && p2.dy!==-1) { p2.ndx=0;  p2.ndy=1;  }
+    if (e.code==='ArrowLeft'  && p2.dx!==1)  { p2.ndx=-1; p2.ndy=0;  }
+    if (e.code==='ArrowRight' && p2.dx!==-1) { p2.ndx=1;  p2.ndy=0;  }
+  }
+  if (state === 'playing' && mode === 'disc') {
+    if (e.code === 'KeyE')   throwDisc(0);
+    if (e.code === 'Slash')  throwDisc(1);
+    if (e.code === 'KeyQ')   rotateFacing(dwPlayers[0], 45);
+    if (e.code === 'Period') rotateFacing(dwPlayers[1], 45);
+  }
+  if (state === 'playing' && mode === 'plane') {
+    if (e.code === 'KeyE')  shootBullet(0);
+    if (e.code === 'Slash') shootBullet(1);
+  }
+}
+
+// ── SHARED ────────────────────────────────────────────────────────────────────
+function drawBg() {
+  ctx.fillStyle = C.bg; ctx.fillRect(0,0,W,H);
+  ctx.strokeStyle = C.grid; ctx.lineWidth = 0.5;
+  for (let x=0;x<=COLS;x++){ctx.beginPath();ctx.moveTo(x*CELL,0);ctx.lineTo(x*CELL,H);ctx.stroke();}
+  for (let y=0;y<=ROWS;y++){ctx.beginPath();ctx.moveTo(0,y*CELL);ctx.lineTo(W,y*CELL);ctx.stroke();}
+}
+
+function endRound() {
+  if (state !== 'playing') return;
+  state = 'dead';
+  const a1 = mode==='cycles' ? cycPlayers[0].alive : mode==='disc' ? dwPlayers[0].alive : plPlanes[0].alive;
+  const a2 = mode==='cycles' ? cycPlayers[1].alive : mode==='disc' ? dwPlayers[1].alive : plPlanes[1].alive;
+  if (a1 && !a2)      { scores.p1++; showGameOver('PLAYER 1', C.p1); }
+  else if (a2 && !a1) { scores.p2++; showGameOver('PLAYER 2', C.p2); }
+  else                { showGameOver('DRAW', '#ffffff'); }
+  updateHUD();
+}
+
+function updateHUD() {
+  document.getElementById('p1score').textContent = 'P1: ' + scores.p1;
+  document.getElementById('p2score').textContent = 'P2: ' + scores.p2;
+}
+
+function updateControls() {
+  const c1 = document.getElementById('ctrl1'), c2 = document.getElementById('ctrl2');
+  if (mode === 'disc') {
+    c1.innerHTML = '<span>PLAYER 1</span><span>W A S D  ·  E THROW  ·  Q AIM</span>';
+    c2.innerHTML = '<span>PLAYER 2</span><span>↑ ← ↓ →  ·  / THROW  ·  . AIM</span>';
+  } else if (mode === 'plane') {
+    c1.innerHTML = '<span>PLAYER 1</span><span>A D TURN  ·  W THRUST  ·  S BRAKE  ·  E FIRE</span>';
+    c2.innerHTML = '<span>PLAYER 2</span><span>← → TURN  ·  ↑ THRUST  ·  ↓ BRAKE  ·  / FIRE</span>';
+  } else {
+    c1.innerHTML = '<span>PLAYER 1</span><span>W A S D</span>';
+    c2.innerHTML = '<span>PLAYER 2</span><span>↑ ← ↓ →</span>';
+  }
+}
+
+function startGame(m) {
+  mode = m; state = 'playing';
+  overlay.style.display = 'none';
+  updateControls();
+  if (mode === 'cycles') { initCycles(); lastTick = performance.now(); }
+  else if (mode === 'disc') initDisc();
+  else initPlane();
+}
+
+function showMenu() {
+  state = 'menu'; mode = null;
+  scores = { p1:0, p2:0 }; updateHUD();
+  overlay.style.display = 'flex';
+  overlay.innerHTML = `
+    <h1>TRON</h1>
+    <div class="mode-select">
+      <div class="mode-btn" onclick="startGame('cycles')">
+        <span class="mode-key">1</span><span class="mode-name">LIGHT CYCLES</span>
+      </div>
+      <div class="mode-btn" onclick="startGame('disc')">
+        <span class="mode-key">2</span><span class="mode-name">DISC WARS</span>
+      </div>
+    </div>
+    <div class="mode-btn" onclick="startGame('plane')">
+        <span class="mode-key">3</span><span class="mode-name">PLANE FIGHT</span>
+      </div>
+    </div>
+    <div class="msg">PRESS 1, 2 OR 3</div>`;
+}
+
+function showGameOver(name, color) {
+  overlay.style.display = 'flex';
+  overlay.innerHTML = `
+    <div class="winner" style="color:${color}">${name} WINS</div>
+    <div class="msg" style="margin-top:8px">SPACE — PLAY AGAIN</div>
+    <div class="sub-msg">M — MAIN MENU</div>`;
+}
+
+// ── LIGHT CYCLES ──────────────────────────────────────────────────────────────
+const TICK = 80;
+let cycPlayers, cycGrid;
+
+function initCycles() {
+  cycGrid = new Uint8Array(COLS * ROWS);
+  cycPlayers = [
+    { id:1, x:Math.floor(COLS*.25), y:Math.floor(ROWS/2), dx:1,dy:0,ndx:1,ndy:0, alive:true, color:C.p1, dark:C.p1d },
+    { id:2, x:Math.floor(COLS*.75), y:Math.floor(ROWS/2), dx:-1,dy:0,ndx:-1,ndy:0, alive:true, color:C.p2, dark:C.p2d },
+  ];
+  for (const p of cycPlayers) cycGrid[p.y*COLS+p.x] = p.id;
+}
+
+function tickCycles() {
+  for (const p of cycPlayers) { p.dx=p.ndx; p.dy=p.ndy; }
+  for (const p of cycPlayers) { if (p.alive) { p.x+=p.dx; p.y+=p.dy; } }
+  const dead = [];
+  for (const p of cycPlayers) {
+    if (!p.alive) continue;
+    if (p.x<0||p.x>=COLS||p.y<0||p.y>=ROWS) { dead.push(p); continue; }
+    if (cycGrid[p.y*COLS+p.x]!==0) dead.push(p);
+  }
+  if (cycPlayers[0].alive&&cycPlayers[1].alive&&cycPlayers[0].x===cycPlayers[1].x&&cycPlayers[0].y===cycPlayers[1].y)
+    dead.push(cycPlayers[0],cycPlayers[1]);
+  for (const p of dead) p.alive=false;
+  for (const p of cycPlayers) { if (p.alive) cycGrid[p.y*COLS+p.x]=p.id; }
+  if (dead.length>0) endRound();
+}
+
+function renderCycles() {
+  drawBg();
+  for (let i=0;i<cycGrid.length;i++) {
+    const v=cycGrid[i]; if (!v) continue;
+    const x=(i%COLS)*CELL, y=Math.floor(i/COLS)*CELL, p=cycPlayers[v-1];
+    ctx.fillStyle=p.dark; ctx.fillRect(x,y,CELL,CELL);
+    ctx.fillStyle=p.color; ctx.fillRect(x+2,y+2,CELL-4,CELL-4);
+  }
+  for (const p of cycPlayers) {
+    if (!p.alive) continue;
+    ctx.save(); ctx.shadowColor=p.color; ctx.shadowBlur=20;
+    ctx.fillStyle=p.color; ctx.fillRect(p.x*CELL,p.y*CELL,CELL,CELL);
+    ctx.shadowBlur=8; ctx.fillStyle='#fff'; ctx.fillRect(p.x*CELL+2,p.y*CELL+2,CELL-4,CELL-4);
+    ctx.restore();
+  }
+}
+
+// ── DISC WARS ─────────────────────────────────────────────────────────────────
+const DW_SPEED = 3.2;
+const DISC_SPD = 8, DISC_RET_SPD = 11;
+const DISC_BOUNCES = 4, DISC_TIME = 5000;
+const P_R = 12, D_R = 7, CATCH_R = 18;
+
+let dwPlayers, dwDiscs;
+
+function initDisc() {
+  dwPlayers = [
+    { id:1, x:W*.25, y:H/2, faceDx:1,  faceDy:0,  alive:true, color:C.p1, r:P_R },
+    { id:2, x:W*.75, y:H/2, faceDx:-1, faceDy:0,  alive:true, color:C.p2, r:P_R },
+  ];
+  dwDiscs = [
+    { owner:1, x:W*.25, y:H/2, dx:0,dy:0, active:false, returning:false, bounces:0, t0:0, trail:[], rot:0, color:C.p1 },
+    { owner:2, x:W*.75, y:H/2, dx:0,dy:0, active:false, returning:false, bounces:0, t0:0, trail:[], rot:0, color:C.p2 },
+  ];
+}
+
+function rotateFacing(p, deg) {
+  const a = Math.atan2(p.faceDy, p.faceDx) + deg * Math.PI / 180;
+  p.faceDx = Math.cos(a);
+  p.faceDy = Math.sin(a);
+}
+
+function throwDisc(idx) {
+  const d=dwDiscs[idx], p=dwPlayers[idx];
+  if (d.active || !p.alive) return;
+  d.active=true; d.returning=false; d.bounces=0; d.trail=[]; d.rot=0;
+  d.x=p.x; d.y=p.y;
+  d.dx=p.faceDx*DISC_SPD; d.dy=p.faceDy*DISC_SPD;
+  d.t0=Date.now();
+}
+
+function moveDWPlayer(p) {
+  let dx=0, dy=0;
+  if (p.id===1) {
+    if (keysHeld.has('KeyW'))    dy-=1;
+    if (keysHeld.has('KeyS'))    dy+=1;
+    if (keysHeld.has('KeyA'))    dx-=1;
+    if (keysHeld.has('KeyD'))    dx+=1;
+  } else {
+    if (keysHeld.has('ArrowUp'))    dy-=1;
+    if (keysHeld.has('ArrowDown'))  dy+=1;
+    if (keysHeld.has('ArrowLeft'))  dx-=1;
+    if (keysHeld.has('ArrowRight')) dx+=1;
+  }
+  if (dx||dy) { const l=Math.sqrt(dx*dx+dy*dy); dx/=l; dy/=l; p.faceDx=dx; p.faceDy=dy; }
+  p.x = Math.max(p.r, Math.min(W-p.r, p.x + dx*DW_SPEED));
+  p.y = Math.max(p.r, Math.min(H-p.r, p.y + dy*DW_SPEED));
+}
+
+function stepDisc(d, p) {
+  if (!d.active) { d.x=p.x; d.y=p.y; return; }
+  d.trail.unshift({x:d.x, y:d.y});
+  if (d.trail.length>14) d.trail.pop();
+  d.rot += 0.14;
+
+  if (d.returning) {
+    const ex=p.x-d.x, ey=p.y-d.y, dist=Math.sqrt(ex*ex+ey*ey);
+    if (dist<CATCH_R) { d.active=false; d.trail=[]; return; }
+    d.dx=(ex/dist)*DISC_RET_SPD; d.dy=(ey/dist)*DISC_RET_SPD;
+  } else if (Date.now()-d.t0 > DISC_TIME) {
+    d.returning=true;
+  }
+
+  d.x+=d.dx; d.y+=d.dy;
+
+  if (!d.returning) {
+    let hit=false;
+    if (d.x-D_R<0)  { d.x=D_R;   d.dx=Math.abs(d.dx);  hit=true; }
+    if (d.x+D_R>W)  { d.x=W-D_R; d.dx=-Math.abs(d.dx); hit=true; }
+    if (d.y-D_R<0)  { d.y=D_R;   d.dy=Math.abs(d.dy);  hit=true; }
+    if (d.y+D_R>H)  { d.y=H-D_R; d.dy=-Math.abs(d.dy); hit=true; }
+    if (hit && ++d.bounces >= DISC_BOUNCES) d.returning=true;
+  }
+}
+
+function tickDisc() {
+  if (state!=='playing') return;
+  for (const p of dwPlayers) { if (p.alive) moveDWPlayer(p); }
+  for (let i=0;i<2;i++) {
+    const d=dwDiscs[i], p=dwPlayers[i];
+    if (!p.alive) { d.active=false; continue; }
+    stepDisc(d, p);
+  }
+  // Check hits
+  let anyDead=false;
+  for (let i=0;i<2;i++) {
+    const d=dwDiscs[i]; if (!d.active) continue;
+    for (const p of dwPlayers) {
+      if (p.id===d.owner||!p.alive) continue;
+      const ex=p.x-d.x, ey=p.y-d.y;
+      if (ex*ex+ey*ey < (p.r+D_R)*(p.r+D_R)) {
+        p.alive=false; d.active=false; d.trail=[]; anyDead=true;
+      }
+    }
+  }
+  if (anyDead) endRound();
+}
+
+function octagon(x, y, r, rot) {
+  ctx.beginPath();
+  for (let i=0;i<8;i++) {
+    const a=rot+(i/8)*Math.PI*2;
+    i===0 ? ctx.moveTo(x+Math.cos(a)*r, y+Math.sin(a)*r)
+          : ctx.lineTo(x+Math.cos(a)*r, y+Math.sin(a)*r);
+  }
+  ctx.closePath();
+}
+
+function renderDisc() {
+  drawBg();
+
+  // Disc trails
+  for (let i=0;i<2;i++) {
+    const d=dwDiscs[i], p=dwPlayers[i];
+    if (!d.active||!d.trail.length) continue;
+    const col=d.returning?'#ffffff':p.color;
+    for (let t=0;t<d.trail.length;t++) {
+      const a=(1-t/d.trail.length)*0.45;
+      ctx.save(); ctx.globalAlpha=a;
+      ctx.beginPath(); ctx.arc(d.trail[t].x, d.trail[t].y, D_R*(1-t/d.trail.length*.6), 0, Math.PI*2);
+      ctx.fillStyle=col; ctx.fill(); ctx.restore();
+    }
+  }
+
+  // Players
+  for (const p of dwPlayers) {
+    if (!p.alive) continue;
+    // Outer glow ring
+    ctx.save(); ctx.shadowColor=p.color; ctx.shadowBlur=25;
+    ctx.beginPath(); ctx.arc(p.x,p.y,p.r,0,Math.PI*2);
+    ctx.fillStyle=p.color+'55'; ctx.fill();
+    ctx.strokeStyle=p.color; ctx.lineWidth=2; ctx.stroke();
+    ctx.restore();
+    // Core
+    ctx.save(); ctx.shadowColor='#fff'; ctx.shadowBlur=12;
+    ctx.beginPath(); ctx.arc(p.x,p.y,p.r*.4,0,Math.PI*2);
+    ctx.fillStyle='#ffffff'; ctx.fill(); ctx.restore();
+    // Direction arrow
+    ctx.save(); ctx.strokeStyle=p.color; ctx.lineWidth=2;
+    ctx.shadowColor=p.color; ctx.shadowBlur=8;
+    ctx.beginPath();
+    ctx.moveTo(p.x+p.faceDx*(p.r+2), p.y+p.faceDy*(p.r+2));
+    ctx.lineTo(p.x+p.faceDx*(p.r+10), p.y+p.faceDy*(p.r+10));
+    ctx.stroke(); ctx.restore();
+  }
+
+  // Discs
+  for (let i=0;i<2;i++) {
+    const d=dwDiscs[i], p=dwPlayers[i];
+    if (!p.alive && !d.active) continue;
+    const col=d.returning?'#ffffff':p.color;
+    ctx.save(); ctx.shadowColor=col; ctx.shadowBlur=22;
+    if (!d.active) {
+      // "Armed" ring indicator around player
+      ctx.beginPath(); ctx.arc(p.x,p.y,p.r+6,0,Math.PI*2);
+      ctx.strokeStyle=p.color+'66'; ctx.lineWidth=1.5;
+      ctx.setLineDash([5,4]); ctx.stroke(); ctx.setLineDash([]);
+    } else {
+      // Flying disc
+      octagon(d.x, d.y, D_R, d.rot);
+      ctx.fillStyle=col+'bb'; ctx.fill();
+      ctx.strokeStyle=col; ctx.lineWidth=1.5; ctx.stroke();
+      octagon(d.x, d.y, D_R*.5, d.rot+Math.PI/8);
+      ctx.strokeStyle='#ffffff77'; ctx.lineWidth=1; ctx.stroke();
+      // Center dot
+      ctx.beginPath(); ctx.arc(d.x,d.y,1.5,0,Math.PI*2);
+      ctx.fillStyle='#fff'; ctx.fill();
+    }
+    ctx.restore();
+  }
+}
+
+// ── PLANE FIGHT ───────────────────────────────────────────────────────────────
+const PL_THRUST = 0.18, PL_DRAG = 0.988, PL_MAX_SPD = 5.5;
+const PL_ROT = 0.055; // radians per frame
+const BUL_SPD = 9, BUL_LIFE = 100, BUL_CD = 12;
+const PL_R = 12;
+
+let plPlanes, plBullets;
+
+function initPlane() {
+  plPlanes = [
+    { id:1, x:W*.25, y:H/2, vx:0,vy:0, angle:-Math.PI/2, alive:true, color:C.p1, r:PL_R, cd:0, thrusting:false },
+    { id:2, x:W*.75, y:H/2, vx:0,vy:0, angle:Math.PI/2,  alive:true, color:C.p2, r:PL_R, cd:0, thrusting:false },
+  ];
+  plBullets = [];
+}
+
+function shootBullet(idx) {
+  const p = plPlanes[idx];
+  if (!p.alive || p.cd > 0) return;
+  p.cd = BUL_CD;
+  plBullets.push({
+    owner:p.id, color:p.color,
+    x:p.x + Math.cos(p.angle)*(PL_R+4),
+    y:p.y + Math.sin(p.angle)*(PL_R+4),
+    vx:p.vx + Math.cos(p.angle)*BUL_SPD,
+    vy:p.vy + Math.sin(p.angle)*BUL_SPD,
+    life:BUL_LIFE,
+  });
+}
+
+function tickPlane() {
+  if (state !== 'playing') return;
+  for (const p of plPlanes) {
+    if (!p.alive) continue;
+    p.thrusting = false;
+    if (p.id === 1) {
+      if (keysHeld.has('KeyA')) p.angle -= PL_ROT;
+      if (keysHeld.has('KeyD')) p.angle += PL_ROT;
+      if (keysHeld.has('KeyW')) { p.vx+=Math.cos(p.angle)*PL_THRUST; p.vy+=Math.sin(p.angle)*PL_THRUST; p.thrusting=true; }
+      if (keysHeld.has('KeyS')) { p.vx*=0.93; p.vy*=0.93; }
+    } else {
+      if (keysHeld.has('ArrowLeft'))  p.angle -= PL_ROT;
+      if (keysHeld.has('ArrowRight')) p.angle += PL_ROT;
+      if (keysHeld.has('ArrowUp'))   { p.vx+=Math.cos(p.angle)*PL_THRUST; p.vy+=Math.sin(p.angle)*PL_THRUST; p.thrusting=true; }
+      if (keysHeld.has('ArrowDown')) { p.vx*=0.93; p.vy*=0.93; }
+    }
+    p.vx *= PL_DRAG; p.vy *= PL_DRAG;
+    const spd = Math.sqrt(p.vx*p.vx+p.vy*p.vy);
+    if (spd > PL_MAX_SPD) { p.vx*=PL_MAX_SPD/spd; p.vy*=PL_MAX_SPD/spd; }
+    p.x = (p.x + p.vx + W) % W;
+    p.y = (p.y + p.vy + H) % H;
+    if (p.cd > 0) p.cd--;
+  }
+  for (let i=plBullets.length-1; i>=0; i--) {
+    const b = plBullets[i];
+    b.x=(b.x+b.vx+W)%W; b.y=(b.y+b.vy+H)%H;
+    if (--b.life<=0) { plBullets.splice(i,1); continue; }
+    for (const p of plPlanes) {
+      if (p.id===b.owner||!p.alive) continue;
+      const dx=p.x-b.x, dy=p.y-b.y;
+      if (dx*dx+dy*dy < p.r*p.r) { p.alive=false; plBullets.splice(i,1); endRound(); return; }
+    }
+  }
+  if (plPlanes[0].alive && plPlanes[1].alive) {
+    const dx=plPlanes[0].x-plPlanes[1].x, dy=plPlanes[0].y-plPlanes[1].y;
+    if (dx*dx+dy*dy < (PL_R*2)*(PL_R*2)) { plPlanes[0].alive=plPlanes[1].alive=false; endRound(); }
+  }
+}
+
+function drawPlane(p) {
+  ctx.save();
+  ctx.translate(p.x, p.y);
+  ctx.rotate(p.angle);
+  ctx.shadowColor=p.color; ctx.shadowBlur=18;
+  ctx.beginPath();
+  ctx.moveTo(13,0); ctx.lineTo(-8,9); ctx.lineTo(-5,0); ctx.lineTo(-8,-9);
+  ctx.closePath();
+  ctx.fillStyle=p.color+'77'; ctx.fill();
+  ctx.strokeStyle=p.color; ctx.lineWidth=1.5; ctx.stroke();
+  ctx.shadowBlur=8;
+  ctx.beginPath(); ctx.arc(3,0,3.5,0,Math.PI*2);
+  ctx.fillStyle='#ffffff44'; ctx.fill();
+  ctx.strokeStyle='#ffffffaa'; ctx.lineWidth=1; ctx.stroke();
+  if (p.thrusting) {
+    const fl=8+Math.random()*6;
+    ctx.shadowColor='#ff9900'; ctx.shadowBlur=15;
+    ctx.beginPath(); ctx.moveTo(-5,4); ctx.lineTo(-5-fl,0); ctx.lineTo(-5,-4);
+    ctx.strokeStyle='#ff9900'; ctx.lineWidth=2; ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(-5,2); ctx.lineTo(-5-fl*.6,0); ctx.lineTo(-5,-2);
+    ctx.strokeStyle='#ffffff'; ctx.lineWidth=1; ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function renderPlane() {
+  drawBg();
+  for (const b of plBullets) {
+    ctx.save(); ctx.shadowColor=b.color; ctx.shadowBlur=14;
+    const spd=Math.sqrt(b.vx*b.vx+b.vy*b.vy);
+    if (spd>0) {
+      ctx.strokeStyle=b.color+'aa'; ctx.lineWidth=2;
+      ctx.beginPath(); ctx.moveTo(b.x-b.vx/spd*8,b.y-b.vy/spd*8); ctx.lineTo(b.x,b.y); ctx.stroke();
+    }
+    ctx.beginPath(); ctx.arc(b.x,b.y,3,0,Math.PI*2);
+    ctx.fillStyle='#ffffff'; ctx.fill(); ctx.restore();
+  }
+  for (const p of plPlanes) { if (p.alive) drawPlane(p); }
+}
+
+// ── GAME LOOP ─────────────────────────────────────────────────────────────────
+function gameLoop(ts) {
+  requestAnimationFrame(gameLoop);
+  if (state==='playing') {
+    if (mode==='cycles') {
+      if (ts-lastTick>=TICK) { lastTick=ts; tickCycles(); }
+      renderCycles();
+    } else if (mode==='disc') {
+      tickDisc(); renderDisc();
+    } else if (mode==='plane') {
+      tickPlane(); renderPlane();
+    }
+  } else {
+    if (mode==='cycles'&&cycPlayers) renderCycles();
+    else if (mode==='disc'&&dwPlayers) renderDisc();
+    else if (mode==='plane'&&plPlanes) renderPlane();
+    else { ctx.fillStyle=C.bg; ctx.fillRect(0,0,W,H); }
+  }
+}
+
+showMenu();
+requestAnimationFrame(gameLoop);
+</script>
+</body>
+</html>
